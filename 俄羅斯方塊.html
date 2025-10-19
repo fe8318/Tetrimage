@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <title>俄羅斯方塊（特殊滿排邏輯）</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: black;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      color: white;
+      font-family: sans-serif;
+    }
+    canvas {
+      display: block;
+      margin-top: 10px;
+    }
+    button, input[type="text"] {
+      margin-top: 10px;
+      padding: 6px 12px;
+      font-size: 16px;
+      cursor: pointer;
+      user-select: none;
+    }
+    #gameControls {
+      margin-top: 10px;
+      display: flex;
+      gap: 10px;
+    }
+  </style>
+</head>
+<body>
+  <h3>上傳圖片或輸入圖片網址開始遊戲（會根據視窗縮放）</h3>
+  <div>
+    <input type="file" id="imageLoader" accept="image/*" />
+    <input type="text" id="imageUrlInput" placeholder="貼上圖片網址" style="width: 300px;">
+    <button id="loadUrlBtn">載入網址圖片</button>
+  </div>
+  <div id="gameControls">
+    <button id="startBtn" disabled>開始遊戲</button>
+    <button id="downloadBtn" disabled>下載目前圖像</button>
+  </div>
+  <canvas id="game"></canvas>
+
+<script>
+  const canvas = document.getElementById("game");
+  const ctx = canvas.getContext("2d");
+  const downloadBtn = document.getElementById("downloadBtn");
+  const startBtn = document.getElementById("startBtn");
+  const imageLoader = document.getElementById("imageLoader");
+  const imageUrlInput = document.getElementById("imageUrlInput");
+  const loadUrlBtn = document.getElementById("loadUrlBtn");
+
+  let COLS = 10, ROWS = 20;
+  let board = [];
+  let current = null;
+  let image = null;
+  let BLOCK_SIZE = 30;
+  let IMG_BLOCK_W = 120;
+  let IMG_BLOCK_H = 120;
+
+  let gameInterval = null;
+  let gameRunning = false;
+
+  const HIDDEN_ROWS = 3;
+
+  const SHAPES = [
+    [[1, 1, 1, 1]],
+    [[1, 1], [1, 1]],
+    [[0, 1, 0], [1, 1, 1]],
+    [[1, 1, 0], [0, 1, 1]],
+    [[0, 1, 1], [1, 1, 0]],
+    [[1, 0, 0], [1, 1, 1]],
+    [[0, 0, 1], [1, 1, 1]]
+  ];
+
+  function createBoard(rows, cols) {
+    return Array.from({ length: rows }, () => Array(cols).fill(0));
+  }
+
+  function randomShape() {
+    const shape = SHAPES[Math.floor(Math.random() * SHAPES.length)];
+    return {
+      shape,
+      x: Math.floor(COLS / 2) - Math.floor(shape[0].length / 2),
+      y: 0
+    };
+  }
+
+  function canMove(shape, x, y) {
+    for (let row = 0; row < shape.length; row++) {
+      for (let col = 0; col < shape[row].length; col++) {
+        if (shape[row][col]) {
+          let newX = x + col;
+          let newY = y + row;
+          if (
+            newX < 0 || newX >= COLS ||
+            newY >= ROWS || (newY >= 0 && board[newY][newX])
+          ) return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  function merge(shape, x, y) {
+    for (let row = 0; row < shape.length; row++) {
+      for (let col = 0; col < shape[row].length; col++) {
+        if (shape[row][col]) {
+          board[y + row][x + col] = 1;
+        }
+      }
+    }
+  }
+
+  function updateBlockSize() {
+    const availableWidth = window.innerWidth;
+    const availableHeight = window.innerHeight - 140;
+    BLOCK_SIZE = Math.floor(Math.min(
+      availableWidth / COLS,
+      availableHeight / ROWS
+    ));
+    canvas.width = BLOCK_SIZE * COLS;
+    canvas.height = BLOCK_SIZE * ROWS;
+  }
+
+  function drawBlock(x, y) {
+    if (!image || y < HIDDEN_ROWS) return;
+    ctx.drawImage(
+      image,
+      x * IMG_BLOCK_W, (y - HIDDEN_ROWS) * IMG_BLOCK_H, IMG_BLOCK_W, IMG_BLOCK_H,
+      x * BLOCK_SIZE, y * BLOCK_SIZE, BLOCK_SIZE, BLOCK_SIZE
+    );
+  }
+
+  function drawGhost() {
+    if (!current) return;
+    const shape = current.shape;
+    let ghostY = current.y;
+    while (canMove(shape, current.x, ghostY + 1)) {
+      ghostY++;
+    }
+    ctx.strokeStyle = "white";
+    ctx.lineWidth = 2;
+    for (let row = 0; row < shape.length; row++) {
+      for (let col = 0; col < shape[row].length; col++) {
+        if (shape[row][col]) {
+          const gx = current.x + col;
+          const gy = ghostY + row;
+          ctx.strokeRect(
+            gx * BLOCK_SIZE + 1,
+            gy * BLOCK_SIZE + 1,
+            BLOCK_SIZE - 2,
+            BLOCK_SIZE - 2
+          );
+        }
+      }
+    }
+  }
+
+  function draw() {
+    ctx.fillStyle = "black";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    for (let y = 0; y < ROWS; y++) {
+      for (let x = 0; x < COLS; x++) {
+        if (board[y][x]) drawBlock(x, y);
+      }
+    }
+    drawGhost();
+    if (current) {
+      const shape = current.shape;
+      for (let row = 0; row < shape.length; row++) {
+        for (let col = 0; col < shape[row].length; col++) {
+          if (shape[row][col]) {
+            drawBlock(current.x + col, current.y + row);
+          }
+        }
+      }
+    }
+    ctx.strokeStyle = "white";
+    ctx.lineWidth = 4;
+    ctx.strokeRect(0, 0, canvas.width, canvas.height);
+  }
+
+  function rotate(shape) {
+    const rows = shape.length;
+    const cols = shape[0].length;
+    return Array.from({ length: cols }, (_, i) =>
+      shape.map(row => row[i]).reverse()
+    );
+  }
+
+  let lockDelay = 500;
+  let lockTimeout = null;
+  let isLocking = false;
+
+  function drop() {
+    if (!gameRunning) return;
+    if (canMove(current.shape, current.x, current.y + 1)) {
+      current.y++;
+      if (isLocking) {
+        clearTimeout(lockTimeout);
+        isLocking = false;
+      }
+    } else {
+      if (!isLocking) {
+        isLocking = true;
+        lockTimeout = setTimeout(() => {
+          merge(current.shape, current.x, current.y);
+          current = randomShape();
+          if (!canMove(current.shape, current.x, current.y)) {
+            alert("遊戲結束！");
+            generateDownloadImage();
+            board = createBoard(ROWS, COLS);
+            stopGame();
+          }
+          isLocking = false;
+          draw();
+        }, lockDelay);
+      }
+    }
+    draw();
+  }
+
+  function resetLockDelay() {
+    if (!gameRunning) return;
+    if (isLocking) {
+      clearTimeout(lockTimeout);
+      lockTimeout = setTimeout(() => {
+        merge(current.shape, current.x, current.y);
+        current = randomShape();
+        if (!canMove(current.shape, current.x, current.y)) {
+          alert("遊戲結束！");
+          generateDownloadImage();
+          board = createBoard(ROWS, COLS);
+          stopGame();
+        }
+        isLocking = false;
+        draw();
+      }, lockDelay);
+    }
+  }
+
+  function hardDrop() {
+    if (!gameRunning) return;
+    while (canMove(current.shape, current.x, current.y + 1)) {
+      current.y++;
+    }
+    if (lockTimeout) {
+      clearTimeout(lockTimeout);
+      isLocking = false;
+    }
+    merge(current.shape, current.x, current.y);
+    current = randomShape();
+    if (!canMove(current.shape, current.x, current.y)) {
+      alert("遊戲結束！");
+      generateDownloadImage();
+      board = createBoard(ROWS, COLS);
+      stopGame();
+    }
+    draw();
+  }
+
+  document.addEventListener("keydown", (e) => {
+    if (!gameRunning) return;
+    if (["ArrowLeft", "ArrowRight", "ArrowDown", "ArrowUp", " "].includes(e.key) || e.code === "Space") {
+      e.preventDefault();
+    }
+    let moved = false;
+    if (e.key === "ArrowLeft" && canMove(current.shape, current.x - 1, current.y)) {
+      current.x--; moved = true;
+    } else if (e.key === "ArrowRight" && canMove(current.shape, current.x + 1, current.y)) {
+      current.x++; moved = true;
+    } else if (e.key === "ArrowDown") {
+      drop();
+    } else if (e.key === "ArrowUp") {
+      const newShape = rotate(current.shape);
+      if (canMove(newShape, current.x, current.y)) {
+        current.shape = newShape;
+        moved = true;
+      }
+    } else if (e.code === "Space") {
+      hardDrop();
+    }
+    if (moved) resetLockDelay();
+    draw();
+  });
+
+  function startGame() {
+    if (!image || gameRunning) return;
+    board = createBoard(ROWS, COLS);
+    current = randomShape();
+    isLocking = false;
+    if (lockTimeout) clearTimeout(lockTimeout);
+    gameRunning = true;
+    startBtn.disabled = true;
+    imageLoader.disabled = true;
+    imageUrlInput.disabled = true;
+    loadUrlBtn.disabled = true;
+    downloadBtn.disabled = false;
+    draw();
+    if (!gameInterval) gameInterval = setInterval(drop, 500);
+  }
+
+  function stopGame() {
+    gameRunning = false;
+    startBtn.disabled = false;
+    imageLoader.disabled = false;
+    imageUrlInput.disabled = false;
+    loadUrlBtn.disabled = false;
+    if (gameInterval) {
+      clearInterval(gameInterval);
+      gameInterval = null;
+    }
+  }
+
+  imageLoader.addEventListener("change", function(e) {
+    const reader = new FileReader();
+    reader.onload = function(event) {
+      image = new Image();
+      image.onload = () => {
+        COLS = Math.max(Math.floor(image.width / 120), 9);
+        ROWS = Math.max(Math.floor(image.height / 120), 16) + HIDDEN_ROWS;
+        board = createBoard(ROWS, COLS);
+        updateBlockSize();
+        IMG_BLOCK_W = image.width / COLS;
+        IMG_BLOCK_H = image.height / (ROWS - HIDDEN_ROWS);
+        draw();
+        startBtn.disabled = false;
+        downloadBtn.disabled = true;
+
+        // 清空網址參數，因為是本地圖片不適合寫進網址
+        history.replaceState(null, "", location.origin + location.pathname);
+      };
+      image.src = event.target.result;
+    };
+    reader.readAsDataURL(e.target.files[0]);
+    this.blur();
+  });
+
+  loadUrlBtn.addEventListener("click", function () {
+    const url = imageUrlInput.value.trim();
+    if (!url) return alert("請輸入圖片網址");
+
+    image = new Image();
+    image.crossOrigin = "anonymous";
+    image.onload = () => {
+      COLS = Math.max(Math.floor(image.width / 120), 9);
+      ROWS = Math.max(Math.floor(image.height / 120), 16) + HIDDEN_ROWS;
+      board = createBoard(ROWS, COLS);
+      updateBlockSize();
+      IMG_BLOCK_W = image.width / COLS;
+      IMG_BLOCK_H = image.height / (ROWS - HIDDEN_ROWS);
+      draw();
+      startBtn.disabled = false;
+      downloadBtn.disabled = true;
+
+      // 把 base64 編碼的網址寫進網址列，方便分享
+      const encoded = btoa(url);
+      const newUrl = `${location.origin}${location.pathname}?img=${encoded}`;
+      history.replaceState(null, "", newUrl);
+    };
+    image.onerror = () => alert("無法載入圖片，請確認網址正確或允許跨域讀取");
+    image.src = url;
+  });
+
+  window.addEventListener("resize", () => {
+    if (image) {
+      updateBlockSize();
+      draw();
+    }
+  });
+
+  // 頁面載入時若有 ?img=... 就自動載入該圖片並開始遊戲
+  window.addEventListener("DOMContentLoaded", () => {
+    const params = new URLSearchParams(location.search);
+    if (params.has("img")) {
+      try {
+        const url = atob(params.get("img"));
+        image = new Image();
+        image.crossOrigin = "anonymous";
+        image.onload = () => {
+          COLS = Math.max(Math.floor(image.width / 120), 9);
+          ROWS = Math.max(Math.floor(image.height / 120), 16) + HIDDEN_ROWS;
+          board = createBoard(ROWS, COLS);
+          updateBlockSize();
+          IMG_BLOCK_W = image.width / COLS;
+          IMG_BLOCK_H = image.height / (ROWS - HIDDEN_ROWS);
+          draw();
+          startGame();
+        };
+        image.onerror = () => alert("自動載入圖片失敗，請確認網址是否正確");
+        image.src = url;
+      } catch (e) {
+        console.error("無法解析圖片網址參數", e);
+      }
+    }
+  });
+
+  function generateDownloadImage() {
+    if (!image) return;
+    const outputCanvas = document.createElement("canvas");
+    outputCanvas.width = image.width;
+    outputCanvas.height = image.height;
+    const outputCtx = outputCanvas.getContext("2d");
+    for (let y = HIDDEN_ROWS; y < ROWS; y++) {
+      for (let x = 0; x < COLS; x++) {
+        if (board[y][x]) {
+          outputCtx.drawImage(
+            image,
+            x * IMG_BLOCK_W, (y - HIDDEN_ROWS) * IMG_BLOCK_H, IMG_BLOCK_W, IMG_BLOCK_H,
+            x * IMG_BLOCK_W, (y - HIDDEN_ROWS) * IMG_BLOCK_H, IMG_BLOCK_W, IMG_BLOCK_H
+          );
+        } else {
+          outputCtx.fillStyle = "black";
+          outputCtx.fillRect(x * IMG_BLOCK_W, (y - HIDDEN_ROWS) * IMG_BLOCK_H, IMG_BLOCK_W, IMG_BLOCK_H);
+        }
+      }
+    }
+    const link = document.createElement("a");
+    link.download = "final_image.png";
+    link.href = outputCanvas.toDataURL();
+    link.click();
+  }
+
+  downloadBtn.addEventListener("click", generateDownloadImage);
+  startBtn.addEventListener("click", startGame);
+</script>
+</body>
+</html>
